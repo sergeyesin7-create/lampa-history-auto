@@ -1,70 +1,104 @@
 (function () {
-    'use strict';
+  'use strict';
 
-    function startPlugin() {
-        if (window.fav_to_history_plugin) return;
-        window.fav_to_history_plugin = true;
+  if (window.__lampa_unfavorite_movie_plugin) return;
+  window.__lampa_unfavorite_movie_plugin = true;
 
-        // Проверяем, что это именно фильм, а не сериал
-        function isMovie(card) {
-            if (!card) return false;
+  var processedSessionKeys = {};
 
-            // Явный тип
-            if (card.media_type === 'movie') return true;
-            if (card.media_type === 'tv' || card.media_type === 'tv_show') return false;
+  function isMovieCard(card) {
+    if (!card || typeof card !== 'object') return false;
 
-            // Классическая проверка по полям Lampa/TMDB
-            var hasName = !!(card.original_name || card.name);
-            var hasTitle = !!(card.original_title || card.title);
-            var hasAirDate = !!card.first_air_date;
-            var hasRelease = !!card.release_date;
-
-            // Сериал — если есть original_name / name или first_air_date
-            if (hasName || hasAirDate) return false;
-
-            // Фильм — если есть title/original_title или release_date
-            return hasTitle || hasRelease;
-        }
-
-        function removeFromFavorites(movie) {
-            if (!movie || !movie.id) return;
-            if (!isMovie(movie)) return; // только фильмы
-
-            try {
-                if (Lampa.Favorite && typeof Lampa.Favorite.remove === 'function') {
-                    // Убираем из Избранного
-                    Lampa.Favorite.remove('book', movie);
-
-                    // На всякий случай и из «Нравится»
-                    Lampa.Favorite.remove('like', movie);
-                }
-            } catch (e) {
-                console.log('fav_to_history error:', e);
-            }
-        }
-
-        function onPlayerStart(data) {
-            // Только торренты / TorrServer
-            if (!data || !data.torrent_hash) return;
-            if (!data.movie) return;
-
-            removeFromFavorites(data.movie);
-        }
-
-        function init() {
-            if (Lampa.Player && Lampa.Player.listener) {
-                Lampa.Player.listener.follow('start', onPlayerStart);
-            }
-        }
-
-        if (window.appready) {
-            init();
-        } else {
-            Lampa.Listener.follow('app', function (e) {
-                if (e.type === 'ready') init();
-            });
-        }
+    // Явный признак сериала
+    if (card.number_of_seasons || card.seasons || card.first_air_date) {
+      return false;
     }
 
-    startPlugin();
+    var type = card.type || card.media_type || card.method || '';
+    if (type === 'tv' || type === 'serial') return false;
+    if (type === 'movie') return true;
+
+    // Фолбэк: у фильмов чаще есть title и release_date
+    return Boolean(card.title || card.release_date);
+  }
+
+  function getCardKey(card) {
+    if (!card || !card.id) return null;
+    return 'movie_' + String(card.id);
+  }
+
+  function removeFromFavorites(card) {
+    var key = getCardKey(card);
+    if (!key || processedSessionKeys[key]) return;
+
+    if (!window.Lampa || !Lampa.Favorite) return;
+
+    try {
+      // Проверяем наличие в избранном / закладках (в Lampa раздел «Избранное» обычно соответствует 'book' или 'favorite')
+      var fav = Lampa.Favorite;
+      var inBook = typeof fav.check === 'function' ? fav.check('book', card) : false;
+      var inFav = typeof fav.check === 'function' ? fav.check('favorite', card) : false;
+
+      if (!inBook && !inFav) {
+        processedSessionKeys[key] = true;
+        return;
+      }
+
+      if (typeof fav.remove === 'function') {
+        if (inBook) fav.remove('book', card);
+        if (inFav) fav.remove('favorite', card);
+      } else if (typeof fav.toggle === 'function') {
+        if (inBook) fav.toggle('book', card);
+        if (inFav) fav.toggle('favorite', card);
+      }
+
+      processedSessionKeys[key] = true;
+
+      if (Lampa.Noty && typeof Lampa.Noty.show === 'function') {
+        var title = card.title || card.name || 'Фильм';
+        Lampa.Noty.show('Удалено из Избранного: ' + title);
+      }
+    } catch (e) {
+      console.error('[UnfavoriteMoviePlugin]', e);
+    }
+  }
+
+  function extractCardFromPlayerData(data) {
+    if (!data) return null;
+    if (data.card) return data.card;
+    if (data.movie) return data.movie;
+
+    // Пробуем взять карточку из активной сцены / истории навигации Lampa
+    if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.active === 'function') {
+      var act = Lampa.Activity.active();
+      if (act && act.card) return act.card;
+      if (act && act.activity && act.activity.card) return act.activity.card;
+    }
+
+    return null;
+  }
+
+  function initPlugin() {
+    if (!window.Lampa || !Lampa.Player || !Lampa.Player.listener) return;
+
+    Lampa.Player.listener.follow('start', function (data) {
+      var card = extractCardFromPlayerData(data);
+      if (!isMovieCard(card)) return;
+
+      // Небольшая задержка, чтобы плеер и штатная фиксация запуска/истории отработали первыми
+      setTimeout(function () {
+        removeFromFavorites(card);
+      }, 300);
+    });
+  }
+
+  if (window.appready) {
+    initPlugin();
+  } else if (window.Lampa && Lampa.Listener) {
+    Lampa.Listener.follow('app', function (event) {
+      if (event.type === 'ready') initPlugin();
+    });
+  } else {
+    setTimeout(initPlugin, 1000);
+  }
 })();
