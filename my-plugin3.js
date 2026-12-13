@@ -4,13 +4,16 @@
   if (window.__lampa_unfavorite_movie_plugin) return;
   window.__lampa_unfavorite_movie_plugin = true;
 
-  var processedSessionKeys = {};
-  var lastMovieCard = null;
-  var myTorrentsSnapshot = null;
+  var processedMovieIds = {};
+  var currentMovieCard = null;
 
   function isMovieCard(card) {
     if (!card || typeof card !== 'object') return false;
-    if (card.number_of_seasons || card.seasons || card.first_air_date) return false;
+
+    // Сериалы строго исключаем
+    if (card.number_of_seasons || card.seasons || card.first_air_date) {
+      return false;
+    }
 
     var type = card.type || card.media_type || card.method || '';
     if (type === 'tv' || type === 'serial') return false;
@@ -19,39 +22,39 @@
     return Boolean(card.title || card.original_title || card.release_date);
   }
 
-  function getCardKey(card) {
+  function getMovieId(card) {
     if (!card || !card.id) return null;
-    return 'movie_' + String(card.id);
+    return String(card.id);
   }
 
-  function removeFromFavorites(card) {
+  function removeMovieFromFavorite(card) {
     if (!isMovieCard(card)) return;
 
-    var key = getCardKey(card);
-    if (!key || processedSessionKeys[key]) return;
+    var id = getMovieId(card);
+    if (!id || processedMovieIds[id]) return;
 
     if (!window.Lampa || !Lampa.Favorite) return;
 
     try {
       var fav = Lampa.Favorite;
-      var types = ['book', 'favorite'];
       var removed = false;
+      var lists = ['book', 'favorite'];
 
-      for (var i = 0; i < types.length; i++) {
-        var t = types[i];
-        var exists = typeof fav.check === 'function' ? fav.check(t, card) : false;
+      for (var i = 0; i < lists.length; i++) {
+        var listName = lists[i];
+        var exists = typeof fav.check === 'function' ? fav.check(listName, card) : false;
         if (exists) {
           if (typeof fav.remove === 'function') {
-            fav.remove(t, card);
+            fav.remove(listName, card);
             removed = true;
           } else if (typeof fav.toggle === 'function') {
-            fav.toggle(t, card);
+            fav.toggle(listName, card);
             removed = true;
           }
         }
       }
 
-      processedSessionKeys[key] = true;
+      processedMovieIds[id] = true;
 
       if (removed && Lampa.Noty && typeof Lampa.Noty.show === 'function') {
         var title = card.title || card.original_title || card.name || 'Фильм';
@@ -62,85 +65,69 @@
     }
   }
 
-  function getCurrentMovieCard() {
+  function pickMovieCard(eventData) {
+    var candidates = [
+      eventData && eventData.card,
+      eventData && eventData.movie,
+      eventData && eventData.object && eventData.object.card,
+      eventData && eventData.params && eventData.params.card,
+      currentMovieCard
+    ];
+
     if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.active === 'function') {
       var act = Lampa.Activity.active();
-      var candidates = [
+      candidates.push(
         act && act.card,
         act && act.activity && act.activity.card,
         act && act.params && act.params.card,
-        act && act.params && act.params.movie,
-        lastMovieCard
-      ];
-      for (var i = 0; i < candidates.length; i++) {
-        if (isMovieCard(candidates[i])) {
-          lastMovieCard = candidates[i];
-          return candidates[i];
-        }
+        act && act.params && act.params.movie
+      );
+    }
+
+    for (var i = 0; i < candidates.length; i++) {
+      if (isMovieCard(candidates[i])) {
+        currentMovieCard = candidates[i];
+        return candidates[i];
       }
     }
 
-    return isMovieCard(lastMovieCard) ? lastMovieCard : null;
+    return null;
   }
 
-  function readTorrentsState() {
-    try {
-      var keys = ['torrents', 'my_torrents', 'torrents_history', 'torrent_list'];
-      if (window.Lampa && Lampa.Storage && typeof Lampa.Storage.get === 'function') {
-        for (var i = 0; i < keys.length; i++) {
-          var val = Lampa.Storage.get(keys[i]);
-          if (val && typeof val === 'object') {
-            return keys[i] + ':' + JSON.stringify(val).length + ':' + JSON.stringify(val).slice(-120);
-          }
-        }
-      }
-    } catch (e) {}
-    return '';
-  }
+  function onWatchAction(eventData) {
+    var card = pickMovieCard(eventData);
+    if (!isMovieCard(card)) return;
 
-  function isMyTorrentsScreen() {
-    if (!window.Lampa || !Lampa.Activity || typeof Lampa.Activity.active !== 'function') return false;
-    var act = Lampa.Activity.active();
-    var title = (act && (act.title || (act.activity && act.activity.title))) || '';
-    var comp = (act && (act.component || (act.activity && act.activity.component))) || '';
-    return /мои торренты|my torrents|mytorrents/i.test(String(title) + ' ' + String(comp));
-  }
-
-  function checkMyTorrentsTrigger() {
-    var snap = readTorrentsState();
-    var changed = false;
-
-    if (snap) {
-      if (myTorrentsSnapshot !== null && snap !== myTorrentsSnapshot) {
-        changed = true;
-      }
-      myTorrentsSnapshot = snap;
-    }
-
-    if (changed || isMyTorrentsScreen()) {
-      var card = getCurrentMovieCard();
-      if (isMovieCard(card)) {
-        removeFromFavorites(card);
-      }
-    }
+    setTimeout(function () {
+      removeMovieFromFavorite(card);
+    }, 200);
   }
 
   function initPlugin() {
-    if (window.Lampa && Lampa.Activity && Lampa.Activity.listener) {
+    if (!window.Lampa) return;
+
+    if (Lampa.Activity && Lampa.Activity.listener) {
       Lampa.Activity.listener.follow('full', function (event) {
         var card = event && (event.card || (event.data && event.data.movie));
         if (isMovieCard(card)) {
-          lastMovieCard = card;
+          currentMovieCard = card;
         }
-      });
-
-      Lampa.Activity.listener.follow('start', function () {
-        checkMyTorrentsTrigger();
       });
     }
 
-    myTorrentsSnapshot = readTorrentsState();
-    setInterval(checkMyTorrentsTrigger, 2000);
+    if (Lampa.Listener) {
+      Lampa.Listener.follow('torrent', function (event) {
+        if (event && (event.type === 'onenter' || event.type === 'start' || event.type === 'play')) {
+          onWatchAction(event);
+        }
+      });
+    }
+
+    if (Lampa.Player && Lampa.Player.listener) {
+      Lampa.Player.listener.follow('start', function (data) {
+        onWatchAction(data);
+      });
+    }
   }
 
   if (window.appready) {
