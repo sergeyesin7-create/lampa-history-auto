@@ -6,7 +6,7 @@
 
   var processedSessionKeys = {};
   var watchedMovieIds = {};
-  var lastMovieCard = null;
+  var recentHistoryLimit = 25;
 
   function isMovieCard(card) {
     if (!card || typeof card !== 'object') return false;
@@ -20,8 +20,31 @@
   }
 
   function getMovieId(card) {
-    if (!card || !card.id) return null;
+    if (!card || card.id === undefined || card.id === null) return null;
     return String(card.id);
+  }
+
+  function getFavoriteStorage() {
+    if (!window.Lampa || !Lampa.Storage || typeof Lampa.Storage.get !== 'function') {
+      return null;
+    }
+
+    var data = Lampa.Storage.get('favorite');
+    if (typeof data === 'string') {
+      try {
+        data = JSON.parse(data);
+      } catch (e) {
+        return null;
+      }
+    }
+
+    return data && typeof data === 'object' ? data : null;
+  }
+
+  function getHistoryList() {
+    var favData = getFavoriteStorage();
+    if (!favData || !Array.isArray(favData.history)) return [];
+    return favData.history;
   }
 
   function removeFromFavorites(card) {
@@ -42,7 +65,7 @@
 
       for (var i = 0; i < types.length; i++) {
         var t = types[i];
-        var exists = typeof fav.check === 'function' ? fav.check(t, card) : false;
+        var exists = typeof fav.check === 'function' ? Boolean(fav.check(t, card)) : false;
         if (exists) {
           if (typeof fav.remove === 'function') {
             fav.remove(t, card);
@@ -65,72 +88,35 @@
     }
   }
 
-  function isMovieInHistory(card) {
-    var id = getMovieId(card);
-    if (!id) return false;
+  function scanHistory() {
+    var history = getHistoryList();
+    if (!history.length) return;
 
-    try {
-      if (window.Lampa && Lampa.Favorite && typeof Lampa.Favorite.check === 'function') {
-        if (Lampa.Favorite.check('history', card)) return true;
-      }
+    var limit = Math.min(history.length, recentHistoryLimit);
+    for (var i = 0; i < limit; i++) {
+      var item = history[i];
+      if (!isMovieCard(item)) continue;
 
-      if (window.Lampa && Lampa.Storage && typeof Lampa.Storage.get === 'function') {
-        var hist = Lampa.Storage.get('favorite');
-        if (hist && hist.history && Array.isArray(hist.history)) {
-          for (var i = 0; i < hist.history.length; i++) {
-            var item = hist.history[i];
-            if (item && String(item.id) === id && (!item.number_of_seasons && item.type !== 'tv')) {
-              return true;
-            }
-          }
-        }
-      }
-    } catch (e) {}
+      var id = getMovieId(item);
+      if (!id || watchedMovieIds[id]) continue;
 
-    return false;
-  }
-
-  function trackCurrentCard() {
-    if (!window.Lampa || !Lampa.Activity || typeof Lampa.Activity.active !== 'function') return;
-    var act = Lampa.Activity.active();
-    var candidates = [
-      act && act.card,
-      act && act.activity && act.activity.card,
-      act && act.params && act.params.card,
-      act && act.params && act.params.movie
-    ];
-    for (var i = 0; i < candidates.length; i++) {
-      if (isMovieCard(candidates[i])) {
-        lastMovieCard = candidates[i];
-        return;
-      }
-    }
-  }
-
-  function pollHistoryForActiveMovie() {
-    trackCurrentCard();
-    if (!isMovieCard(lastMovieCard)) return;
-
-    var id = getMovieId(lastMovieCard);
-    if (!id || watchedMovieIds[id]) return;
-
-    if (isMovieInHistory(lastMovieCard)) {
       watchedMovieIds[id] = true;
-      removeFromFavorites(lastMovieCard);
+      removeFromFavorites(item);
     }
   }
 
   function initPlugin() {
-    if (window.Lampa && Lampa.Activity && Lampa.Activity.listener) {
-      Lampa.Activity.listener.follow('full', function (event) {
-        var card = event && (event.card || (event.data && event.data.movie));
-        if (isMovieCard(card)) {
-          lastMovieCard = card;
+    scanHistory();
+
+    if (window.Lampa && Lampa.Storage && Lampa.Storage.listener && typeof Lampa.Storage.listener.follow === 'function') {
+      Lampa.Storage.listener.follow('change', function (event) {
+        if (event && event.name === 'favorite') {
+          scanHistory();
         }
       });
     }
 
-    setInterval(pollHistoryForActiveMovie, 2000);
+    setInterval(scanHistory, 2000);
   }
 
   if (window.appready) {
