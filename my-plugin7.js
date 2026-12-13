@@ -2,6 +2,283 @@
 (function () {
     'use strict';
 
+    var PREFIX = '[CleanWatchedMovies]';
+    var started = false;
+    var attempts = 0;
+
+    function log(message) {
+        console.log(PREFIX, message);
+    }
+
+    function notify(message) {
+        if (window.Lampa && Lampa.Noty && Lampa.Noty.show) {
+            Lampa.Noty.show(message);
+        }
+        log(message);
+    }
+
+    function normalizeId(value) {
+        if (value === undefined || value === null) return '';
+
+        return String(value)
+            .replace(/^(movie|tv)_/, '')
+            .trim();
+    }
+
+    function parseData(value) {
+        if (!value) return null;
+
+        if (typeof value === 'object') return value;
+
+        try {
+            return JSON.parse(value);
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function getHistoryPage(page) {
+        return new Promise(function (resolve, reject) {
+            Lampa.Account.Api.watchHistory(
+                {
+                    page: page,
+                    filter: 'movie',
+                    group: 'card'
+                },
+                resolve,
+                reject
+            );
+        });
+    }
+
+    async function getAllMovieHistory() {
+        var ids = new Set();
+        var page = 1;
+        var totalPages = 1;
+
+        while (page <= totalPages) {
+            var result = await getHistoryPage(page);
+
+            var cards = result && result.results
+                ? result.results
+                : [];
+
+            cards.forEach(function (card) {
+                var id = normalizeId(
+                    card.id ||
+                    (card.watch_history && card.watch_history.card_id)
+                );
+
+                if (id) ids.add(id);
+            });
+
+            totalPages = Number(result.total_pages) || 1;
+            page++;
+        }
+
+        return ids;
+    }
+
+    async function getBookmarks() {
+        var response = await Lampa.Account.Api.load(
+            'bookmarks/dump',
+            {
+                dataType: 'text'
+            }
+        );
+
+        var data = parseData(response);
+
+        if (!data || !Array.isArray(data.bookmarks)) {
+            throw new Error('Не удалось прочитать список закладок CUB');
+        }
+
+        return data.bookmarks;
+    }
+
+    function isDefinitelyTv(card) {
+        if (!card) return true;
+
+        if (card.type === 'tv' || card.media_type === 'tv') {
+            return true;
+        }
+
+        if (
+            card.number_of_seasons ||
+            card.first_air_date
+        ) {
+            return true;
+        }
+
+        return false;
+    }
+
+    async function removeBookmark(bookmark, card) {
+        var cardId = card.id;
+
+        if (cardId === undefined || cardId === null) {
+            cardId = normalizeId(bookmark.card_id);
+        }
+
+        if (!cardId || !bookmark.id) {
+            throw new Error('У закладки отсутствует id или card_id');
+        }
+
+        return Lampa.Account.Api.load(
+            'bookmarks/remove',
+            {},
+            {
+                type: 'book',
+                data: JSON.stringify(card),
+                card_id: cardId,
+                id: bookmark.id
+            }
+        );
+    }
+
+    async function run() {
+        if (started) return;
+        started = true;
+
+        try {
+            if (
+                !Lampa.Account ||
+                !Lampa.Account.Api ||
+                !Lampa.Account.Permit ||
+                !Lampa.Account.Permit.sync
+            ) {
+                notify('Очистка: синхронизация CUB не активна');
+                return;
+            }
+
+            notify('Очистка: загружаю историю фильмов…');
+
+            var historyIds = await getAllMovieHistory();
+
+            notify(
+                'Очистка: в истории найдено фильмов — ' +
+                historyIds.size
+            );
+
+            notify('Очистка: загружаю избранное…');
+
+            var bookmarks = await getBookmarks();
+
+            var candidates = bookmarks.filter(function (bookmark) {
+                if (!bookmark || bookmark.type !== 'book') {
+                    return false;
+                }
+
+                var card = parseData(bookmark.data);
+
+                if (!card || isDefinitelyTv(card)) {
+                    return false;
+                }
+
+                var id = normalizeId(
+                    card.id !== undefined ? card.id : bookmark.card_id
+                );
+
+                return id && historyIds.has(id);
+            });
+
+            notify(
+                'Очистка: найдено совпадений — ' +
+                candidates.length
+            );
+
+            if (!candidates.length) {
+                notify('Очистка завершена: удалять нечего');
+                return;
+            }
+
+            var removed = 0;
+            var failed = 0;
+
+            for (var i = 0; i < candidates.length; i++) {
+                var bookmark = candidates[i];
+                var card = parseData(bookmark.data);
+
+                try {
+                    await removeBookmark(bookmark, card);
+                    removed++;
+
+                    notify(
+                        'Удалено из избранного: ' +
+                        removed + ' из ' + candidates.length
+                    );
+                } catch (error) {
+                    failed++;
+                    log('Ошибка удаления:', error);
+                }
+            }
+
+            if (
+                Lampa.Account.Bookmarks &&
+                Lampa.Account.Bookmarks.update
+            ) {
+                await new Promise(function (resolve) {
+                    Lampa.Account.Bookmarks.update(resolve);
+                });
+            }
+
+            Lampa.Listener.send('state:changed', {
+                target: 'favorite',
+                reason: 'update'
+            });
+
+            notify(
+                'Готово. Удалено: ' + removed +
+                '. Ошибок: ' + failed + '.'
+            );
+        } catch (error) {
+            log('Критическая ошибка:', error);
+
+            notify(
+                'Ошибка очистки: ' +
+                (error.message || 'неизвестная ошибка')
+            );
+
+            started = false;
+        }
+    }
+
+    function tryStart() {
+        if (started) return;
+
+        attempts++;
+
+        if (
+            window.Lampa &&
+            Lampa.Account &&
+            Lampa.Account.Api &&
+            Lampa.Noty
+        ) {
+            run();
+            return;
+        }
+
+        if (attempts < 40) {
+            setTimeout(tryStart, 500);
+        } else {
+            log('Не удалось дождаться загрузки Lampa');
+        }
+    }
+
+    if (window.Lampa && Lampa.Listener) {
+        Lampa.Listener.follow('app', function (event) {
+            if (event.type === 'ready') {
+                tryStart();
+            }
+        });
+    }
+
+    setTimeout(tryStart, 1500);
+})();
+
+(function () {
+    'use strict';
+
     var PLUGIN = 'Watched Movies Cleaner';
     var running = false;
     var completed = false;
