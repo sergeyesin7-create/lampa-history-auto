@@ -5,11 +5,12 @@
   window.__lampa_unfavorite_movie_plugin = true;
 
   var processedSessionKeys = {};
+  var lastMovieCard = null;
+  var lastTriggerTime = 0;
 
   function isMovieCard(card) {
     if (!card || typeof card !== 'object') return false;
 
-    // Явный признак сериала
     if (card.number_of_seasons || card.seasons || card.first_air_date) {
       return false;
     }
@@ -18,7 +19,6 @@
     if (type === 'tv' || type === 'serial') return false;
     if (type === 'movie') return true;
 
-    // Фолбэк: у фильмов чаще есть title и release_date
     return Boolean(card.title || card.release_date);
   }
 
@@ -28,13 +28,14 @@
   }
 
   function removeFromFavorites(card) {
+    if (!isMovieCard(card)) return;
+
     var key = getCardKey(card);
     if (!key || processedSessionKeys[key]) return;
 
     if (!window.Lampa || !Lampa.Favorite) return;
 
     try {
-      // Проверяем наличие в избранном / закладках (в Lampa раздел «Избранное» обычно соответствует 'book' или 'favorite')
       var fav = Lampa.Favorite;
       var inBook = typeof fav.check === 'function' ? fav.check('book', card) : false;
       var inFav = typeof fav.check === 'function' ? fav.check('favorite', card) : false;
@@ -63,33 +64,98 @@
     }
   }
 
-  function extractCardFromPlayerData(data) {
-    if (!data) return null;
-    if (data.card) return data.card;
-    if (data.movie) return data.movie;
+  function resolveMovieCard() {
+    if (isMovieCard(lastMovieCard)) return lastMovieCard;
 
-    // Пробуем взять карточку из активной сцены / истории навигации Lampa
     if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.active === 'function') {
       var act = Lampa.Activity.active();
-      if (act && act.card) return act.card;
-      if (act && act.activity && act.activity.card) return act.activity.card;
+      var candidates = [
+        act && act.card,
+        act && act.activity && act.activity.card,
+        act && act.params && act.params.card,
+        act && act.params && act.params.movie
+      ];
+      for (var i = 0; i < candidates.length; i++) {
+        if (isMovieCard(candidates[i])) {
+          lastMovieCard = candidates[i];
+          return candidates[i];
+        }
+      }
     }
 
     return null;
   }
 
+  function onTorrentOrTorrServeAction() {
+    var now = Date.now();
+    // Антидребезг при повторных кликах / событиях подряд
+    if (now - lastTriggerTime < 800) return;
+    lastTriggerTime = now;
+
+    var card = resolveMovieCard();
+    if (!card) return;
+
+    setTimeout(function () {
+      removeFromFavorites(card);
+    }, 150);
+  }
+
+  function isInsideTorrentList(target) {
+    if (!target || !target.closest) return false;
+
+    // Проверяем, что клик произошёл по элементу списка торрентов/раздач в Lampa
+    if (target.closest('.torrent-item, .torrents__item, .files__item, .online__item')) {
+      return true;
+    }
+
+    if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.active === 'function') {
+      var act = Lampa.Activity.active();
+      var comp = (act && (act.component || (act.activity && act.activity.component))) || '';
+      if (/torrent|parser|jac/i.test(String(comp))) {
+        return Boolean(target.closest('.selector, .item, [class*="item"]'));
+      }
+    }
+
+    return false;
+  }
+
+  function bindTorrentClickListener() {
+    document.addEventListener('click', function (e) {
+      if (isInsideTorrentList(e.target)) {
+        onTorrentOrTorrServeAction();
+      }
+    }, true);
+  }
+
+  function bindActivityAndPlayerListeners() {
+    if (!window.Lampa) return;
+
+    if (Lampa.Activity && Lampa.Activity.listener) {
+      Lampa.Activity.listener.follow('full', function (event) {
+        var card = event && (event.card || (event.data && event.data.movie));
+        if (isMovieCard(card)) {
+          lastMovieCard = card;
+        }
+      });
+    }
+
+    // На случай если где-то всё же пойдёт через Lampa.Player
+    if (Lampa.Player && Lampa.Player.listener) {
+      Lampa.Player.listener.follow('start', function (data) {
+        var card = (data && (data.card || data.movie)) || resolveMovieCard();
+        if (isMovieCard(card)) {
+          lastMovieCard = card;
+          setTimeout(function () {
+            removeFromFavorites(card);
+          }, 150);
+        }
+      });
+    }
+  }
+
   function initPlugin() {
-    if (!window.Lampa || !Lampa.Player || !Lampa.Player.listener) return;
-
-    Lampa.Player.listener.follow('start', function (data) {
-      var card = extractCardFromPlayerData(data);
-      if (!isMovieCard(card)) return;
-
-      // Небольшая задержка, чтобы плеер и штатная фиксация запуска/истории отработали первыми
-      setTimeout(function () {
-        removeFromFavorites(card);
-      }, 300);
-    });
+    bindTorrentClickListener();
+    bindActivityAndPlayerListeners();
   }
 
   if (window.appready) {
