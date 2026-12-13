@@ -57,7 +57,7 @@
 
       if (Lampa.Noty && typeof Lampa.Noty.show === 'function') {
         var title = card.title || card.name || 'Фильм';
-        Lampa.Noty.show('Удалено из Избранного: ' + title);
+        Lampa.Noty.show('Убрано из Избранного: ' + title);
       }
     } catch (e) {
       console.error('[UnfavoriteMoviePlugin]', e);
@@ -65,15 +65,14 @@
   }
 
   function resolveMovieCard() {
-    if (isMovieCard(lastMovieCard)) return lastMovieCard;
-
     if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.active === 'function') {
       var act = Lampa.Activity.active();
       var candidates = [
         act && act.card,
         act && act.activity && act.activity.card,
         act && act.params && act.params.card,
-        act && act.params && act.params.movie
+        act && act.params && act.params.movie,
+        lastMovieCard
       ];
       for (var i = 0; i < candidates.length; i++) {
         if (isMovieCard(candidates[i])) {
@@ -83,34 +82,34 @@
       }
     }
 
-    return null;
+    return isMovieCard(lastMovieCard) ? lastMovieCard : null;
   }
 
-  function isTorrentsTrigger(target) {
+  function isWatchButton(target) {
     if (!target) return false;
 
     var el = target.closest
-      ? target.closest('button, .button, .selector, .simple-button, .selectbox__item, .menu__item, [class*="button"], [class*="item"]')
+      ? target.closest('button, .button, .selector, .simple-button, .full-start__button, [class*="button"]')
       : target;
 
     if (!el) el = target;
 
     var text = (el.innerText || el.textContent || '').trim();
-    if (/^торренты$/i.test(text) || /торрент/i.test(text) || /torrent/i.test(text)) {
+    if (/^смотреть$/i.test(text) || /^watch$/i.test(text)) {
       return true;
     }
 
-    var attrHint = [
+    var hint = [
       el.getAttribute && el.getAttribute('data-action'),
       el.getAttribute && el.getAttribute('data-type'),
       el.className
     ].join(' ');
 
-    return /torrent/i.test(attrHint);
+    return /\b(watch|view|play)\b/i.test(hint) && !/torrent|trailer|bookmark|favorite|book|like|history/i.test(hint);
   }
 
-  function handlePotentialTrigger(target) {
-    if (!isTorrentsTrigger(target)) return;
+  function triggerFromElement(target) {
+    if (!isWatchButton(target)) return;
 
     var now = Date.now();
     if (now - lastTriggerTime < 500) return;
@@ -135,7 +134,13 @@
     }
 
     document.addEventListener('click', function (e) {
-      handlePotentialTrigger(e.target);
+      triggerFromElement(e.target);
+    }, true);
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.keyCode === 13 || e.keyCode === 23) {
+        triggerFromElement(e.target || document.activeElement);
+      }
     }, true);
   }
 
