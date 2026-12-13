@@ -86,10 +86,34 @@
     return null;
   }
 
-  function onTorrentOrTorrServeAction() {
+  function isTorrentsTrigger(target) {
+    if (!target) return false;
+
+    var el = target.closest
+      ? target.closest('button, .button, .selector, .simple-button, .selectbox__item, .menu__item, [class*="button"], [class*="item"]')
+      : target;
+
+    if (!el) el = target;
+
+    var text = (el.innerText || el.textContent || '').trim();
+    if (/^торренты$/i.test(text) || /торрент/i.test(text) || /torrent/i.test(text)) {
+      return true;
+    }
+
+    var attrHint = [
+      el.getAttribute && el.getAttribute('data-action'),
+      el.getAttribute && el.getAttribute('data-type'),
+      el.className
+    ].join(' ');
+
+    return /torrent/i.test(attrHint);
+  }
+
+  function handlePotentialTrigger(target) {
+    if (!isTorrentsTrigger(target)) return;
+
     var now = Date.now();
-    // Антидребезг при повторных кликах / событиях подряд
-    if (now - lastTriggerTime < 800) return;
+    if (now - lastTriggerTime < 500) return;
     lastTriggerTime = now;
 
     var card = resolveMovieCard();
@@ -97,40 +121,11 @@
 
     setTimeout(function () {
       removeFromFavorites(card);
-    }, 150);
+    }, 100);
   }
 
-  function isInsideTorrentList(target) {
-    if (!target || !target.closest) return false;
-
-    // Проверяем, что клик произошёл по элементу списка торрентов/раздач в Lampa
-    if (target.closest('.torrent-item, .torrents__item, .files__item, .online__item')) {
-      return true;
-    }
-
-    if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.active === 'function') {
-      var act = Lampa.Activity.active();
-      var comp = (act && (act.component || (act.activity && act.activity.component))) || '';
-      if (/torrent|parser|jac/i.test(String(comp))) {
-        return Boolean(target.closest('.selector, .item, [class*="item"]'));
-      }
-    }
-
-    return false;
-  }
-
-  function bindTorrentClickListener() {
-    document.addEventListener('click', function (e) {
-      if (isInsideTorrentList(e.target)) {
-        onTorrentOrTorrServeAction();
-      }
-    }, true);
-  }
-
-  function bindActivityAndPlayerListeners() {
-    if (!window.Lampa) return;
-
-    if (Lampa.Activity && Lampa.Activity.listener) {
+  function initPlugin() {
+    if (window.Lampa && Lampa.Activity && Lampa.Activity.listener) {
       Lampa.Activity.listener.follow('full', function (event) {
         var card = event && (event.card || (event.data && event.data.movie));
         if (isMovieCard(card)) {
@@ -139,23 +134,9 @@
       });
     }
 
-    // На случай если где-то всё же пойдёт через Lampa.Player
-    if (Lampa.Player && Lampa.Player.listener) {
-      Lampa.Player.listener.follow('start', function (data) {
-        var card = (data && (data.card || data.movie)) || resolveMovieCard();
-        if (isMovieCard(card)) {
-          lastMovieCard = card;
-          setTimeout(function () {
-            removeFromFavorites(card);
-          }, 150);
-        }
-      });
-    }
-  }
-
-  function initPlugin() {
-    bindTorrentClickListener();
-    bindActivityAndPlayerListeners();
+    document.addEventListener('click', function (e) {
+      handlePotentialTrigger(e.target);
+    }, true);
   }
 
   if (window.appready) {
