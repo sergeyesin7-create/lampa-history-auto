@@ -5,10 +5,7 @@
   window.__lampa_unfavorite_movie_plugin = true;
 
   var processedSessionKeys = {};
-  var watchedMovieIds = {};
   var lastMovieCard = null;
-  var enteredTorrentsOrPlayContext = false;
-  var contextEnteredAt = 0;
 
   function isMovieCard(card) {
     if (!card || typeof card !== 'object') return false;
@@ -21,19 +18,16 @@
     return Boolean(card.title || card.original_title || card.release_date);
   }
 
-  function getMovieId(card) {
+  function getCardKey(card) {
     if (!card || !card.id) return null;
-    return String(card.id);
+    return 'movie_' + String(card.id);
   }
 
   function removeFromFavorites(card) {
     if (!isMovieCard(card)) return;
 
-    var id = getMovieId(card);
-    if (!id) return;
-
-    var key = 'movie_' + id;
-    if (processedSessionKeys[key]) return;
+    var key = getCardKey(card);
+    if (!key || processedSessionKeys[key]) return;
 
     if (!window.Lampa || !Lampa.Favorite) return;
 
@@ -67,107 +61,54 @@
     }
   }
 
-  function isMovieInHistory(card) {
-    var id = getMovieId(card);
-    if (!id) return false;
-
-    try {
-      if (window.Lampa && Lampa.Favorite && typeof Lampa.Favorite.check === 'function') {
-        if (Lampa.Favorite.check('history', card)) return true;
-      }
-
-      if (window.Lampa && Lampa.Storage && typeof Lampa.Storage.get === 'function') {
-        var hist = Lampa.Storage.get('favorite');
-        if (hist && hist.history && Array.isArray(hist.history)) {
-          for (var i = 0; i < hist.history.length; i++) {
-            var item = hist.history[i];
-            if (item && String(item.id) === id && (!item.number_of_seasons && item.type !== 'tv')) {
-              return true;
-            }
-          }
-        }
-      }
-    } catch (e) {}
-
-    return false;
-  }
-
-  function updateContextState() {
-    if (!window.Lampa || !Lampa.Activity || typeof Lampa.Activity.active !== 'function') return;
-
-    var act = Lampa.Activity.active();
+  function resolveMovieCard(event) {
     var candidates = [
-      act && act.card,
-      act && act.activity && act.activity.card,
-      act && act.params && act.params.card,
-      act && act.params && act.params.movie
+      event && event.card,
+      event && event.data && event.data.movie,
+      event && event.params && event.params.card,
+      lastMovieCard
     ];
+
+    if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.active === 'function') {
+      var act = Lampa.Activity.active();
+      candidates.push(
+        act && act.card,
+        act && act.activity && act.activity.card,
+        act && act.params && act.params.card,
+        act && act.params && act.params.movie
+      );
+    }
 
     for (var i = 0; i < candidates.length; i++) {
       if (isMovieCard(candidates[i])) {
-        var nextId = getMovieId(candidates[i]);
-        var prevId = getMovieId(lastMovieCard);
         lastMovieCard = candidates[i];
-        // При открытии новой карточки сбрасываем флаг перехода в торренты/просмотр
-        if (nextId !== prevId) {
-          enteredTorrentsOrPlayContext = false;
-          contextEnteredAt = 0;
-        }
-        break;
+        return candidates[i];
       }
     }
 
-    var comp = (act && (act.component || (act.activity && act.activity.component))) || '';
-    var title = (act && (act.title || (act.activity && act.activity.title))) || '';
-    var combined = String(comp) + ' ' + String(title);
-
-    if (/torrent|parser|jac|player|video/i.test(combined)) {
-      if (!enteredTorrentsOrPlayContext) {
-        enteredTorrentsOrPlayContext = true;
-        contextEnteredAt = Date.now();
-      }
-    }
-  }
-
-  function pollHistoryForActiveMovie() {
-    updateContextState();
-
-    // Не удаляем при простом нахождении на карточке фильма, пока не перешли дальше
-    if (!enteredTorrentsOrPlayContext) return;
-
-    // Небольшая пауза после входа в раздел/активность, чтобы не дёргать мгновенно
-    if (Date.now() - contextEnteredAt < 1500) return;
-
-    if (!isMovieCard(lastMovieCard)) return;
-
-    var id = getMovieId(lastMovieCard);
-    if (!id || watchedMovieIds[id]) return;
-
-    if (isMovieInHistory(lastMovieCard)) {
-      watchedMovieIds[id] = true;
-      setTimeout(function () {
-        removeFromFavorites(lastMovieCard);
-      }, 500);
-    }
+    return null;
   }
 
   function initPlugin() {
-    if (window.Lampa && Lampa.Activity && Lampa.Activity.listener) {
+    if (!window.Lampa || !Lampa.Listener) return;
+
+    if (Lampa.Activity && Lampa.Activity.listener) {
       Lampa.Activity.listener.follow('full', function (event) {
         var card = event && (event.card || (event.data && event.data.movie));
         if (isMovieCard(card)) {
-          var nextId = getMovieId(card);
-          var prevId = getMovieId(lastMovieCard);
           lastMovieCard = card;
-          if (nextId !== prevId) {
-            enteredTorrentsOrPlayContext = false;
-            contextEnteredAt = 0;
-          }
         }
       });
     }
 
-    setInterval(pollHistoryForActiveMovie, 2000);
+    Lampa.Listener.follow('torrent', function (event) {
+      if (!event || event.type !== 'onenter') return;
+
+      var card = resolveMovieCard(event);
+      if (isMovieCard(card)) {
+        removeFromFavorites(card);
+      }
+    });
   }
 
   if (window.appready) {
