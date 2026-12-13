@@ -6,6 +6,7 @@
 
   var processedSessionKeys = {};
   var lastMovieCard = null;
+  var myTorrentsSnapshot = null;
 
   function isMovieCard(card) {
     if (!card || typeof card !== 'object') return false;
@@ -61,54 +62,85 @@
     }
   }
 
-  function resolveMovieCard(event) {
-    var candidates = [
-      event && event.card,
-      event && event.data && event.data.movie,
-      event && event.params && event.params.card,
-      lastMovieCard
-    ];
-
+  function getCurrentMovieCard() {
     if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.active === 'function') {
       var act = Lampa.Activity.active();
-      candidates.push(
+      var candidates = [
         act && act.card,
         act && act.activity && act.activity.card,
         act && act.params && act.params.card,
-        act && act.params && act.params.movie
-      );
-    }
-
-    for (var i = 0; i < candidates.length; i++) {
-      if (isMovieCard(candidates[i])) {
-        lastMovieCard = candidates[i];
-        return candidates[i];
+        act && act.params && act.params.movie,
+        lastMovieCard
+      ];
+      for (var i = 0; i < candidates.length; i++) {
+        if (isMovieCard(candidates[i])) {
+          lastMovieCard = candidates[i];
+          return candidates[i];
+        }
       }
     }
 
-    return null;
+    return isMovieCard(lastMovieCard) ? lastMovieCard : null;
+  }
+
+  function readTorrentsState() {
+    try {
+      var keys = ['torrents', 'my_torrents', 'torrents_history', 'torrent_list'];
+      if (window.Lampa && Lampa.Storage && typeof Lampa.Storage.get === 'function') {
+        for (var i = 0; i < keys.length; i++) {
+          var val = Lampa.Storage.get(keys[i]);
+          if (val && typeof val === 'object') {
+            return keys[i] + ':' + JSON.stringify(val).length + ':' + JSON.stringify(val).slice(-120);
+          }
+        }
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  function isMyTorrentsScreen() {
+    if (!window.Lampa || !Lampa.Activity || typeof Lampa.Activity.active !== 'function') return false;
+    var act = Lampa.Activity.active();
+    var title = (act && (act.title || (act.activity && act.activity.title))) || '';
+    var comp = (act && (act.component || (act.activity && act.activity.component))) || '';
+    return /мои торренты|my torrents|mytorrents/i.test(String(title) + ' ' + String(comp));
+  }
+
+  function checkMyTorrentsTrigger() {
+    var snap = readTorrentsState();
+    var changed = false;
+
+    if (snap) {
+      if (myTorrentsSnapshot !== null && snap !== myTorrentsSnapshot) {
+        changed = true;
+      }
+      myTorrentsSnapshot = snap;
+    }
+
+    if (changed || isMyTorrentsScreen()) {
+      var card = getCurrentMovieCard();
+      if (isMovieCard(card)) {
+        removeFromFavorites(card);
+      }
+    }
   }
 
   function initPlugin() {
-    if (!window.Lampa || !Lampa.Listener) return;
-
-    if (Lampa.Activity && Lampa.Activity.listener) {
+    if (window.Lampa && Lampa.Activity && Lampa.Activity.listener) {
       Lampa.Activity.listener.follow('full', function (event) {
         var card = event && (event.card || (event.data && event.data.movie));
         if (isMovieCard(card)) {
           lastMovieCard = card;
         }
       });
+
+      Lampa.Activity.listener.follow('start', function () {
+        checkMyTorrentsTrigger();
+      });
     }
 
-    Lampa.Listener.follow('torrent', function (event) {
-      if (!event || event.type !== 'onenter') return;
-
-      var card = resolveMovieCard(event);
-      if (isMovieCard(card)) {
-        removeFromFavorites(card);
-      }
-    });
+    myTorrentsSnapshot = readTorrentsState();
+    setInterval(checkMyTorrentsTrigger, 2000);
   }
 
   if (window.appready) {
