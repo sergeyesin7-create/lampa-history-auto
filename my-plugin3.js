@@ -5,7 +5,6 @@
   window.__lampa_unfavorite_movie_plugin = true;
 
   var processedMovieIds = {};
-  var currentMovieCard = null;
 
   function isMovieCard(card) {
     if (!card || typeof card !== 'object') return false;
@@ -27,7 +26,7 @@
     return String(card.id);
   }
 
-  function removeMovieFromFavorite(card) {
+  function removeMovieFromFavorites(card) {
     if (!isMovieCard(card)) return;
 
     var id = getMovieId(card);
@@ -65,69 +64,48 @@
     }
   }
 
-  function pickMovieCard(eventData) {
-    var candidates = [
-      eventData && eventData.card,
-      eventData && eventData.movie,
-      eventData && eventData.object && eventData.object.card,
-      eventData && eventData.params && eventData.params.card,
-      currentMovieCard
-    ];
+  function scanHistory() {
+    if (!window.Lampa || !Lampa.Storage || typeof Lampa.Storage.get !== 'function') return;
 
-    if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.active === 'function') {
-      var act = Lampa.Activity.active();
-      candidates.push(
-        act && act.card,
-        act && act.activity && act.activity.card,
-        act && act.params && act.params.card,
-        act && act.params && act.params.movie
-      );
-    }
+    try {
+      var favData = Lampa.Storage.get('favorite');
+      if (!favData || !Array.isArray(favData.history)) return;
 
-    for (var i = 0; i < candidates.length; i++) {
-      if (isMovieCard(candidates[i])) {
-        currentMovieCard = candidates[i];
-        return candidates[i];
+      for (var i = 0; i < favData.history.length; i++) {
+        var item = favData.history[i];
+        if (!isMovieCard(item)) continue;
+
+        var id = getMovieId(item);
+        if (!id || processedMovieIds[id]) continue;
+
+        var inFav = false;
+        if (window.Lampa.Favorite && typeof Lampa.Favorite.check === 'function') {
+          inFav = Lampa.Favorite.check('book', item) || Lampa.Favorite.check('favorite', item);
+        } else {
+          inFav = true;
+        }
+
+        if (inFav) {
+          removeMovieFromFavorites(item);
+        } else {
+          processedMovieIds[id] = true;
+        }
       }
+    } catch (e) {
+      console.error('[UnfavoriteMoviePlugin]', e);
     }
-
-    return null;
-  }
-
-  function onWatchAction(eventData) {
-    var card = pickMovieCard(eventData);
-    if (!isMovieCard(card)) return;
-
-    setTimeout(function () {
-      removeMovieFromFavorite(card);
-    }, 200);
   }
 
   function initPlugin() {
-    if (!window.Lampa) return;
+    scanHistory();
 
-    if (Lampa.Activity && Lampa.Activity.listener) {
-      Lampa.Activity.listener.follow('full', function (event) {
-        var card = event && (event.card || (event.data && event.data.movie));
-        if (isMovieCard(card)) {
-          currentMovieCard = card;
-        }
+    if (window.Lampa && Lampa.Listener) {
+      Lampa.Listener.follow('favorite', function () {
+        scanHistory();
       });
     }
 
-    if (Lampa.Listener) {
-      Lampa.Listener.follow('torrent', function (event) {
-        if (event && (event.type === 'onenter' || event.type === 'start' || event.type === 'play')) {
-          onWatchAction(event);
-        }
-      });
-    }
-
-    if (Lampa.Player && Lampa.Player.listener) {
-      Lampa.Player.listener.follow('start', function (data) {
-        onWatchAction(data);
-      });
-    }
+    setInterval(scanHistory, 2000);
   }
 
   if (window.appready) {
