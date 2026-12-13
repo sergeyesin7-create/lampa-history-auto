@@ -5,12 +5,12 @@
   window.__lampa_unfavorite_movie_plugin = true;
 
   var processedSessionKeys = {};
-  var lastMovieCard = null;
-  var lastTriggerTime = 0;
+  var lastCard = null;
 
   function isMovieCard(card) {
     if (!card || typeof card !== 'object') return false;
 
+    // Сериалы не трогаем ни при каких условиях
     if (card.number_of_seasons || card.seasons || card.first_air_date) {
       return false;
     }
@@ -57,70 +57,26 @@
 
       if (Lampa.Noty && typeof Lampa.Noty.show === 'function') {
         var title = card.title || card.name || 'Фильм';
-        Lampa.Noty.show('Убрано из Избранного: ' + title);
+        Lampa.Noty.show('Удалено из Избранного: ' + title);
       }
     } catch (e) {
       console.error('[UnfavoriteMoviePlugin]', e);
     }
   }
 
-  function resolveMovieCard() {
+  function extractCardFromPlayerData(data) {
+    if (data && isMovieCard(data.card)) return data.card;
+    if (data && isMovieCard(data.movie)) return data.movie;
+
     if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.active === 'function') {
       var act = Lampa.Activity.active();
-      var candidates = [
-        act && act.card,
-        act && act.activity && act.activity.card,
-        act && act.params && act.params.card,
-        act && act.params && act.params.movie,
-        lastMovieCard
-      ];
-      for (var i = 0; i < candidates.length; i++) {
-        if (isMovieCard(candidates[i])) {
-          lastMovieCard = candidates[i];
-          return candidates[i];
-        }
-      }
+      if (act && isMovieCard(act.card)) return act.card;
+      if (act && act.activity && isMovieCard(act.activity.card)) return act.activity.card;
     }
 
-    return isMovieCard(lastMovieCard) ? lastMovieCard : null;
-  }
+    if (isMovieCard(lastCard)) return lastCard;
 
-  function isWatchButton(target) {
-    if (!target) return false;
-
-    var el = target.closest
-      ? target.closest('button, .button, .selector, .simple-button, .full-start__button, [class*="button"]')
-      : target;
-
-    if (!el) el = target;
-
-    var text = (el.innerText || el.textContent || '').trim();
-    if (/^смотреть$/i.test(text) || /^watch$/i.test(text)) {
-      return true;
-    }
-
-    var hint = [
-      el.getAttribute && el.getAttribute('data-action'),
-      el.getAttribute && el.getAttribute('data-type'),
-      el.className
-    ].join(' ');
-
-    return /\b(watch|view|play)\b/i.test(hint) && !/torrent|trailer|bookmark|favorite|book|like|history/i.test(hint);
-  }
-
-  function triggerFromElement(target) {
-    if (!isWatchButton(target)) return;
-
-    var now = Date.now();
-    if (now - lastTriggerTime < 500) return;
-    lastTriggerTime = now;
-
-    var card = resolveMovieCard();
-    if (!card) return;
-
-    setTimeout(function () {
-      removeFromFavorites(card);
-    }, 100);
+    return null;
   }
 
   function initPlugin() {
@@ -128,20 +84,21 @@
       Lampa.Activity.listener.follow('full', function (event) {
         var card = event && (event.card || (event.data && event.data.movie));
         if (isMovieCard(card)) {
-          lastMovieCard = card;
+          lastCard = card;
         }
       });
     }
 
-    document.addEventListener('click', function (e) {
-      triggerFromElement(e.target);
-    }, true);
+    if (!window.Lampa || !Lampa.Player || !Lampa.Player.listener) return;
 
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' || e.keyCode === 13 || e.keyCode === 23) {
-        triggerFromElement(e.target || document.activeElement);
-      }
-    }, true);
+    Lampa.Player.listener.follow('start', function (data) {
+      var card = extractCardFromPlayerData(data);
+      if (!isMovieCard(card)) return;
+
+      setTimeout(function () {
+        removeFromFavorites(card);
+      }, 300);
+    });
   }
 
   if (window.appready) {
