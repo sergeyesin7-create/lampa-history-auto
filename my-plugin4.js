@@ -6,7 +6,6 @@
 
   var processedSessionKeys = {};
   var watchedMovieIds = {};
-  var recentHistoryLimit = 25;
 
   function isMovieCard(card) {
     if (!card || typeof card !== 'object') return false;
@@ -20,31 +19,8 @@
   }
 
   function getMovieId(card) {
-    if (!card || card.id === undefined || card.id === null) return null;
+    if (!card || !card.id) return null;
     return String(card.id);
-  }
-
-  function getFavoriteStorage() {
-    if (!window.Lampa || !Lampa.Storage || typeof Lampa.Storage.get !== 'function') {
-      return null;
-    }
-
-    var data = Lampa.Storage.get('favorite');
-    if (typeof data === 'string') {
-      try {
-        data = JSON.parse(data);
-      } catch (e) {
-        return null;
-      }
-    }
-
-    return data && typeof data === 'object' ? data : null;
-  }
-
-  function getHistoryList() {
-    var favData = getFavoriteStorage();
-    if (!favData || !Array.isArray(favData.history)) return [];
-    return favData.history;
   }
 
   function removeFromFavorites(card) {
@@ -65,7 +41,7 @@
 
       for (var i = 0; i < types.length; i++) {
         var t = types[i];
-        var exists = typeof fav.check === 'function' ? Boolean(fav.check(t, card)) : false;
+        var exists = typeof fav.check === 'function' ? fav.check(t, card) : false;
         if (exists) {
           if (typeof fav.remove === 'function') {
             fav.remove(t, card);
@@ -88,35 +64,63 @@
     }
   }
 
-  function scanHistory() {
-    var history = getHistoryList();
-    if (!history.length) return;
+  function getHistoryMovies() {
+    var result = [];
+    var seenIds = {};
 
-    var limit = Math.min(history.length, recentHistoryLimit);
-    for (var i = 0; i < limit; i++) {
-      var item = history[i];
-      if (!isMovieCard(item)) continue;
+    try {
+      if (window.Lampa && Lampa.Storage && typeof Lampa.Storage.get === 'function') {
+        var hist = Lampa.Storage.get('favorite');
+        if (typeof hist === 'string') {
+          try {
+            hist = JSON.parse(hist);
+          } catch (e) {}
+        }
 
-      var id = getMovieId(item);
+        if (hist && Array.isArray(hist.history)) {
+          for (var i = 0; i < hist.history.length; i++) {
+            var item = hist.history[i];
+            if (item && isMovieCard(item)) {
+              var id = getMovieId(item);
+              if (id && !seenIds[id]) {
+                seenIds[id] = true;
+                result.push(item);
+              }
+            }
+          }
+        }
+      }
+
+      if (window.Lampa && Lampa.Favorite && typeof Lampa.Favorite.check === 'function') {
+        for (var j = 0; j < result.length; j++) {
+          var card = result[j];
+          if (!Lampa.Favorite.check('history', card)) {
+            result.splice(j, 1);
+            j--;
+          }
+        }
+      }
+    } catch (e) {
+      console.error('[UnfavoriteMoviePlugin]', e);
+    }
+
+    return result;
+  }
+
+  function runStartupCheck() {
+    var movies = getHistoryMovies();
+    for (var i = 0; i < movies.length; i++) {
+      var card = movies[i];
+      var id = getMovieId(card);
       if (!id || watchedMovieIds[id]) continue;
 
       watchedMovieIds[id] = true;
-      removeFromFavorites(item);
+      removeFromFavorites(card);
     }
   }
 
   function initPlugin() {
-    scanHistory();
-
-    if (window.Lampa && Lampa.Storage && Lampa.Storage.listener && typeof Lampa.Storage.listener.follow === 'function') {
-      Lampa.Storage.listener.follow('change', function (event) {
-        if (event && event.name === 'favorite') {
-          scanHistory();
-        }
-      });
-    }
-
-    setInterval(scanHistory, 2000);
+    runStartupCheck();
   }
 
   if (window.appready) {
