@@ -1,118 +1,194 @@
+
 (function () {
-  'use strict';
+    'use strict';
 
-  if (window.__lampa_unfavorite_movie_plugin) return;
-  window.__lampa_unfavorite_movie_plugin = true;
+    var PLUGIN_NAME = 'Watched Movies Cleaner';
+    var running = false;
 
-  var FAVORITE_LISTS = [
-    'book',
-    'like',
-    'wath',
-    'look',
-    'viewed',
-    'scheduled',
-    'continued',
-    'thrown'
-  ];
-  var HISTORY_LIST = 'history';
-
-  function isMovieCard(card) {
-    if (!card || typeof card !== 'object') return false;
-    if (card.number_of_seasons || card.seasons || card.first_air_date) return false;
-
-    var type = card.type || card.media_type || card.method || '';
-    if (type === 'tv' || type === 'serial') return false;
-    if (type === 'movie') return true;
-
-    return Boolean(card.title || card.original_title || card.release_date);
-  }
-
-  function getId(item) {
-    if (!item || item.id === undefined || item.id === null) return null;
-    return String(item.id);
-  }
-
-  function getFavoriteData() {
-    if (!window.Lampa || !Lampa.Storage || typeof Lampa.Storage.get !== 'function') {
-      return null;
+    function log() {
+        var args = Array.prototype.slice.call(arguments);
+        args.unshift('[' + PLUGIN_NAME + ']');
+        console.log.apply(console, args);
     }
 
-    var data = Lampa.Storage.get('favorite');
-    if (typeof data === 'string') {
-      try {
-        data = JSON.parse(data);
-      } catch (e) {
-        return null;
-      }
-    }
+    // Определяем, что карточка является фильмом
+    function isMovie(card) {
+        if (!card) return false;
 
-    return data && typeof data === 'object' ? data : null;
-  }
-
-  function runOnceAfterStart() {
-    if (!window.Lampa || !Lampa.Favorite) return;
-
-    var favData = getFavoriteData();
-    if (!favData) return;
-
-    var historyList = Array.isArray(favData[HISTORY_LIST]) ? favData[HISTORY_LIST] : [];
-    var historyMovieIds = {};
-
-    for (var i = 0; i < historyList.length; i++) {
-      var hItem = historyList[i];
-      if (isMovieCard(hItem)) {
-        var hId = getId(hItem);
-        if (hId) historyMovieIds[hId] = true;
-      }
-    }
-
-    var removedCards = {};
-
-    for (var l = 0; l < FAVORITE_LISTS.length; l++) {
-      var listName = FAVORITE_LISTS[l];
-      var items = Array.isArray(favData[listName]) ? favData[listName] : [];
-
-      for (var j = 0; j < items.length; j++) {
-        var card = items[j];
-        if (!isMovieCard(card)) continue;
-
-        var id = getId(card);
-        if (!id || !historyMovieIds[id]) continue;
-
-        try {
-          if (typeof Lampa.Favorite.remove === 'function') {
-            Lampa.Favorite.remove(listName, card);
-          } else if (typeof Lampa.Favorite.toggle === 'function') {
-            Lampa.Favorite.toggle(listName, card);
-          }
-          removedCards[id] = card;
-        } catch (e) {
-          console.error('[UnfavoriteMoviePlugin]', e);
+        if (card.media_type === 'tv' || card.type === 'tv') {
+            return false;
         }
-      }
+
+        if (card.media_type === 'movie' || card.type === 'movie') {
+            return true;
+        }
+
+        // TMDB: у фильмов title/release_date,
+        // у сериалов name/first_air_date
+        return !!(
+            card.title &&
+            !card.name &&
+            !card.first_air_date &&
+            !card.number_of_seasons
+        );
     }
 
-    if (Lampa.Noty && typeof Lampa.Noty.show === 'function') {
-      var ids = Object.keys(removedCards);
-      for (var k = 0; k < ids.length; k++) {
-        var removedCard = removedCards[ids[k]];
-        var title = removedCard.title || removedCard.original_title || removedCard.name || 'Фильм';
-        Lampa.Noty.show('Убрано из Избранного: ' + title);
-      }
+    // Получаем всю историю просмотров фильмов
+    function loadHistory(api) {
+        var page = 1;
+        var totalPages = 1;
+        var history = [];
+
+        function loadPage() {
+            return new Promise(function (resolve, reject) {
+                api.watchHistory(
+                    {
+                        page: page,
+                        filter: 'movie',
+                        group: 'card'
+                    },
+                    function (result) {
+                        result = result || {};
+
+                        var items = result.results || [];
+
+                        history = history.concat(items);
+
+                        totalPages = Number(result.total_pages) || 1;
+
+                        log(
+                            'История: страница',
+                            page,
+                            'из',
+                            totalPages
+                        );
+
+                        if (page < totalPages && items.length) {
+                            page++;
+                            loadPage().then(resolve).catch(reject);
+                        } else {
+                            resolve(history);
+                        }
+                    },
+                    reject
+                );
+            });
+        }
+
+        return loadPage();
     }
-  }
 
-  function init() {
-    setTimeout(runOnceAfterStart, 1000);
-  }
+    // Основная процедура
+    function clean() {
+        if (running) return;
 
-  if (window.appready) {
-    init();
-  } else if (window.Lampa && Lampa.Listener) {
-    Lampa.Listener.follow('app', function (event) {
-      if (event.type === 'ready') init();
-    });
-  } else {
-    setTimeout(init, 1500);
-  }
+        if (!window.Lampa ||
+            !Lampa.Account ||
+            !Lampa.Favorite) {
+            log('Lampa API недоступен');
+            return;
+        }
+
+        var account = Lampa.Account;
+        var favorite = Lampa.Favorite;
+
+        if (!account.Permit.sync) {
+            log('Синхронизация CUB не активна. Работа отменена.');
+            return;
+        }
+
+        running = true;
+
+        log('Начинаем проверку избранного');
+
+        // Обновляем закладки из CUB
+        account.Bookmarks.update(function () {
+
+            var bookmarks = account.Bookmarks.get({
+                type: 'book'
+            });
+
+            // Только фильмы
+            bookmarks = bookmarks.filter(isMovie);
+
+            log('Фильмов в избранном:', bookmarks.length);
+
+            loadHistory(account.Api)
+                .then(function (history) {
+
+                    var watched = {};
+
+                    history.forEach(function (card) {
+                        if (card.id) {
+                            watched[String(card.id)] = true;
+                        }
+                    });
+
+                    log('Фильмов в истории:', history.length);
+
+                    var matched = bookmarks.filter(function (card) {
+                        return watched[String(card.id)];
+                    });
+
+                    log('Найдено совпадений:', matched.length);
+
+                    var removed = 0;
+
+                    function removeNext(index) {
+                        if (index >= matched.length) {
+                            log('Проверка завершена');
+                            log('Удалено из избранного:', removed);
+
+                            running = false;
+                            return;
+                        }
+
+                        var card = matched[index];
+
+                        try {
+                            favorite.remove('book', card);
+
+                            removed++;
+
+                            log(
+                                'Удалён:',
+                                card.title || card.name,
+                                'ID:',
+                                card.id
+                            );
+
+                            setTimeout(function () {
+                                removeNext(index + 1);
+                            }, 300);
+
+                        } catch (error) {
+                            log('Ошибка удаления:', error);
+
+                            setTimeout(function () {
+                                removeNext(index + 1);
+                            }, 300);
+                        }
+                    }
+
+                    removeNext(0);
+
+                })
+                .catch(function (error) {
+                    log('Ошибка загрузки истории:', error);
+                    running = false;
+                });
+        });
+    }
+
+    // Запуск после полной загрузки Lampa
+    if (window.appready) {
+        clean();
+    } else {
+        Lampa.Listener.follow('app', function (event) {
+            if (event.type === 'ready') {
+                clean();
+            }
+        });
+    }
+
 })();
