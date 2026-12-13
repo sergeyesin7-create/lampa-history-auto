@@ -7,6 +7,8 @@
   var processedSessionKeys = {};
   var watchedMovieIds = {};
   var lastMovieCard = null;
+  var enteredTorrentsOrPlayContext = false;
+  var contextEnteredAt = 0;
 
   function isMovieCard(card) {
     if (!card || typeof card !== 'object') return false;
@@ -90,8 +92,9 @@
     return false;
   }
 
-  function trackCurrentCard() {
+  function updateContextState() {
     if (!window.Lampa || !Lampa.Activity || typeof Lampa.Activity.active !== 'function') return;
+
     var act = Lampa.Activity.active();
     var candidates = [
       act && act.card,
@@ -99,16 +102,42 @@
       act && act.params && act.params.card,
       act && act.params && act.params.movie
     ];
+
     for (var i = 0; i < candidates.length; i++) {
       if (isMovieCard(candidates[i])) {
+        var nextId = getMovieId(candidates[i]);
+        var prevId = getMovieId(lastMovieCard);
         lastMovieCard = candidates[i];
-        return;
+        // При открытии новой карточки сбрасываем флаг перехода в торренты/просмотр
+        if (nextId !== prevId) {
+          enteredTorrentsOrPlayContext = false;
+          contextEnteredAt = 0;
+        }
+        break;
+      }
+    }
+
+    var comp = (act && (act.component || (act.activity && act.activity.component))) || '';
+    var title = (act && (act.title || (act.activity && act.activity.title))) || '';
+    var combined = String(comp) + ' ' + String(title);
+
+    if (/torrent|parser|jac|player|video/i.test(combined)) {
+      if (!enteredTorrentsOrPlayContext) {
+        enteredTorrentsOrPlayContext = true;
+        contextEnteredAt = Date.now();
       }
     }
   }
 
   function pollHistoryForActiveMovie() {
-    trackCurrentCard();
+    updateContextState();
+
+    // Не удаляем при простом нахождении на карточке фильма, пока не перешли дальше
+    if (!enteredTorrentsOrPlayContext) return;
+
+    // Небольшая пауза после входа в раздел/активность, чтобы не дёргать мгновенно
+    if (Date.now() - contextEnteredAt < 1500) return;
+
     if (!isMovieCard(lastMovieCard)) return;
 
     var id = getMovieId(lastMovieCard);
@@ -116,7 +145,9 @@
 
     if (isMovieInHistory(lastMovieCard)) {
       watchedMovieIds[id] = true;
-      removeFromFavorites(lastMovieCard);
+      setTimeout(function () {
+        removeFromFavorites(lastMovieCard);
+      }, 500);
     }
   }
 
@@ -125,7 +156,13 @@
       Lampa.Activity.listener.follow('full', function (event) {
         var card = event && (event.card || (event.data && event.data.movie));
         if (isMovieCard(card)) {
+          var nextId = getMovieId(card);
+          var prevId = getMovieId(lastMovieCard);
           lastMovieCard = card;
+          if (nextId !== prevId) {
+            enteredTorrentsOrPlayContext = false;
+            contextEnteredAt = 0;
+          }
         }
       });
     }
